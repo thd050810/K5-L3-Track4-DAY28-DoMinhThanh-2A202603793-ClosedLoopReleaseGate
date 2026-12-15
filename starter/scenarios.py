@@ -16,7 +16,14 @@ def min_ttc(gaps_m: np.ndarray, ego_speeds: np.ndarray, lead_speeds: np.ndarray)
 
     Ví dụ: gap = [4.0, 3.0], ego = [2.0, 2.0], lead = [0.5, 0.5] -> v_close = 1.5 -> min_ttc = 3.0 / 1.5 = 2.0 s.
     """
-    raise NotImplementedError("TODO CP3: min_ttc")
+    gaps = np.asarray(gaps_m, dtype=float)
+    if gaps.size == 0:
+        return float("inf")
+    if np.any(gaps <= 0.0):
+        return 0.0
+    close = np.asarray(ego_speeds, dtype=float) - np.asarray(lead_speeds, dtype=float)
+    mask = close > 1e-6
+    return float(np.min(gaps[mask] / close[mask])) if mask.any() else float("inf")
 
 
 def scenario_grid_coverage(
@@ -38,7 +45,11 @@ def scenario_grid_coverage(
         - "empty_cells"    : số ô chưa có sự kiện nào (cần dựng thêm bằng mô phỏng)
         - "coverage_ratio" : covered_cells / total_cells
     """
-    raise NotImplementedError("TODO CP3: scenario_grid_coverage")
+    params = np.asarray(log_params, dtype=float).reshape(-1, 2)
+    hist, _, _ = np.histogram2d(params[:, 0], params[:, 1], bins=[gap_bins, speed_bins])
+    total, covered = int(hist.size), int((hist > 0).sum())
+    return {"total_cells": total, "covered_cells": covered, "empty_cells": total - covered,
+            "coverage_ratio": covered / total}
 
 
 def compare_agent_modes(replay_episodes: list[dict], reactive_episodes: list[dict]) -> dict:
@@ -53,7 +64,19 @@ def compare_agent_modes(replay_episodes: list[dict], reactive_episodes: list[dic
         - "reactive_rear_collisions"     : số lượt có `rear_collision == True` ở chế độ reactive
         - "false_rear_collisions_removed": `replay_rear_collisions - reactive_rear_collisions`
     """
-    raise NotImplementedError("TODO CP3: compare_agent_modes")
+    def count(episodes, key):
+        return sum(1 for e in episodes if e.get(key))
+
+    replay_rear = count(replay_episodes, "rear_collision")
+    reactive_rear = count(reactive_episodes, "rear_collision")
+    return {
+        "n_episodes": len(replay_episodes),
+        "replay_total_collisions": count(replay_episodes, "collided"),
+        "replay_rear_collisions": replay_rear,
+        "reactive_total_collisions": count(reactive_episodes, "collided"),
+        "reactive_rear_collisions": reactive_rear,
+        "false_rear_collisions_removed": replay_rear - reactive_rear,
+    }
 
 
 def find_failure_boundary(
@@ -75,4 +98,17 @@ def find_failure_boundary(
         - "crash_rate"     : tỷ lệ ô va chạm trên toàn lưới
         - "critical_gaps"  : list[float] dài len(delays_ms) chứa `gap_crit` ứng với từng mức trễ
     """
-    raise NotImplementedError("TODO CP3: find_failure_boundary")
+    crash = np.zeros((len(delays_ms), len(gaps_grid)))
+    for i, d in enumerate(delays_ms):
+        for j, g in enumerate(gaps_grid):
+            sc = {"v_init": 1.85, "t_cut": 2.0, "gap_cut": float(g), "v_lead": 0.05}
+            crash[i, j] = float(bool(run_episode_fn(planner, sc, extra_delay_s=float(d) / 1000.0)["collided"]))
+    critical = []
+    for row in crash:
+        crit = float("inf")
+        for g, c in zip(reversed(list(gaps_grid)), row[::-1]):
+            if c:
+                break
+            crit = float(g)
+        critical.append(crit)
+    return {"crash_matrix": crash, "crash_rate": float(crash.mean()) if crash.size else 0.0, "critical_gaps": critical}

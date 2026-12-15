@@ -14,7 +14,7 @@ def rule_of_three_upper_bound(n_runs: int, alpha: float = 0.05) -> float:
     """
     if n_runs <= 0:
         raise ValueError("n_runs phải nguyên dương")
-    return 0.0
+    return 1.0 - alpha ** (1.0 / n_runs)
 
 
 def wilson_interval(k_success: int, n_total: int, z: float = 1.96) -> tuple[float, float]:
@@ -26,7 +26,13 @@ def wilson_interval(k_success: int, n_total: int, z: float = 1.96) -> tuple[floa
         half = (z / denom) * sqrt(p_hat * (1 - p_hat) / N + z^2 / (4 N^2))
     Trả về `(max(0.0, center - half), min(1.0, center + half))`. Ném `ValueError` nếu `n_total <= 0` hoặc `k_success` ngoài `[0, n_total]`.
     """
-    raise NotImplementedError("TODO CP4: wilson_interval")
+    if n_total <= 0 or not 0 <= k_success <= n_total:
+        raise ValueError("cần n_total > 0 và 0 <= k_success <= n_total")
+    p = k_success / n_total
+    denom = 1.0 + z * z / n_total
+    center = (p + z * z / (2 * n_total)) / denom
+    half = (z / denom) * math.sqrt(p * (1 - p) / n_total + z * z / (4 * n_total ** 2))
+    return (max(0.0, center - half), min(1.0, center + half))
 
 
 def paired_rollout_diff(v1_pass: np.ndarray, v2_pass: np.ndarray) -> dict:
@@ -41,7 +47,21 @@ def paired_rollout_diff(v1_pass: np.ndarray, v2_pass: np.ndarray) -> dict:
         - "discordant_pairs" : `v1_only + v2_only` (những cặp cần mở log ra xem)
         - "net_gain_rate"    : `(v2_only - v1_only) / N`
     """
-    raise NotImplementedError("TODO CP4: paired_rollout_diff")
+    v1 = np.asarray(v1_pass, dtype=bool)
+    v2 = np.asarray(v2_pass, dtype=bool)
+    if v1.shape != v2.shape:
+        raise ValueError("v1_pass và v2_pass phải cùng kích thước")
+    n = int(v1.size)
+    v1_only, v2_only = int((v1 & ~v2).sum()), int((~v1 & v2).sum())
+    return {
+        "n_pairs": n,
+        "both_pass": int((v1 & v2).sum()),
+        "v1_only": v1_only,
+        "v2_only": v2_only,
+        "both_fail": int((~v1 & ~v2).sum()),
+        "discordant_pairs": v1_only + v2_only,
+        "net_gain_rate": (v2_only - v1_only) / n if n else 0.0,
+    }
 
 
 def oracle_bottleneck_attribution(base_rate: float, oracle_rates: dict[str, float]) -> dict:
@@ -56,7 +76,11 @@ def oracle_bottleneck_attribution(base_rate: float, oracle_rates: dict[str, floa
         - "top_bottleneck" : tên khối có mức tăng lớn nhất (nếu bằng nhau trong 1e-12 thì ưu tiên theo thứ tự chữ cái).
         - "top_gain"       : mức tăng của `top_bottleneck`.
     """
-    raise NotImplementedError("TODO CP4: oracle_bottleneck_attribution")
+    gains = {k: float(v - base_rate) for k, v in oracle_rates.items()}
+    gains = dict(sorted(gains.items(), key=lambda kv: (-kv[1], kv[0])))
+    best = max(gains.values())
+    top = min(k for k, g in gains.items() if best - g <= 1e-12)
+    return {"gains": gains, "top_bottleneck": top, "top_gain": gains[top]}
 
 
 def scene_cluster_bootstrap_ci(
@@ -76,4 +100,12 @@ def scene_cluster_bootstrap_ci(
            `ep_success` của các cụm được chọn và tính tỷ lệ thành công trung bình của lượt bootstrap đó.
         3. Trả về `(low, high)` là phân vị `100 * (alpha / 2)` và `100 * (1 - alpha / 2)` của `n_boot` tỷ lệ này.
     """
-    raise NotImplementedError("TODO CP4: scene_cluster_bootstrap_ci")
+    success = np.asarray(ep_success, dtype=float)
+    clusters = np.asarray(cluster_ids)
+    uniq = np.unique(clusters)
+    members = {c: success[clusters == c] for c in uniq.tolist()}
+    rng = np.random.default_rng(seed)
+    rates = [np.concatenate([members[c] for c in rng.choice(uniq, size=len(uniq), replace=True).tolist()]).mean()
+             for _ in range(n_boot)]
+    low, high = np.percentile(rates, [100 * (alpha / 2), 100 * (1 - alpha / 2)])
+    return (float(low), float(high))

@@ -9,7 +9,7 @@ def stress_degradation_drop(success_0ms: float, success_200ms: float) -> float:
 
     Giá trị DƯƠNG nghĩa là hệ thống bị tụt hiệu năng dưới áp lực độ trễ (ví dụ 0.90 -> 0.58 => drop = +0.32).
     """
-    return float(success_200ms) - float(success_0ms)
+    return float(success_0ms) - float(success_200ms)
 
 
 def evaluate_release_gate(evidence: dict, thresholds: dict) -> dict:
@@ -41,7 +41,22 @@ def evaluate_release_gate(evidence: dict, thresholds: dict) -> dict:
 
     Trả về `{"passed_all": bool, "rules": dict[str, bool], "failed_rules": list[str], "decision": str}`.
     """
-    raise NotImplementedError("TODO CP5: evaluate_release_gate")
+    e, th = evidence, thresholds
+    rules = {
+        "R1_replay_reproducible": bool(e["manifest_valid"] and e["replay_within_tol"]),
+        "R2_realtime_latency": bool(e["frame_drop_rate"] <= th["max_frame_drop_rate"]),
+        "R3_slice_non_regression": bool(e["min_slice_delta"] >= -th["max_slice_regression"]),
+        "R4_closed_loop_wilson": bool(e["closed_loop_wilson_low"] >= th["min_wilson_low"]),
+        "R5_scenario_grid_safety": bool(e["reactive_grid_crash_rate"] <= th["max_grid_crash_rate"]),
+        "R6_latency_robustness": bool(e["stress_200ms_success"] >= th["min_stress_200ms_success"]),
+    }
+    failed = [k for k, ok in rules.items() if not ok]
+    if (e["min_slice_delta"] < th["rollback_slice_delta"]
+            or e["reactive_grid_crash_rate"] > th["rollback_crash_rate"]):
+        decision = "ROLLBACK"
+    else:
+        decision = "HOLD" if failed else "PROMOTE"
+    return {"passed_all": not failed, "rules": rules, "failed_rules": failed, "decision": decision}
 
 
 def choose_release_plan(candidate_reports: dict[str, dict]) -> dict:
@@ -60,7 +75,15 @@ def choose_release_plan(candidate_reports: dict[str, dict]) -> dict:
     Trả về dict:
         `{"selected_candidate": str, "action": str, "promoted_candidates": list[str], "blocked_candidates": list[str]}`.
     """
-    raise NotImplementedError("TODO CP5: choose_release_plan")
+    promoted = sorted(n for n, r in candidate_reports.items() if r["gate"]["decision"] == "PROMOTE")
+    blocked = sorted(n for n in candidate_reports if n not in promoted)
+    selected, action = "keep_v1", "HOLD_ALL"
+    if promoted:
+        best = max(candidate_reports[n]["closed_loop_wilson_low"] for n in promoted)
+        selected = next(n for n in promoted if best - candidate_reports[n]["closed_loop_wilson_low"] <= 1e-12)
+        action = "PROMOTE"
+    return {"selected_candidate": selected, "action": action,
+            "promoted_candidates": promoted, "blocked_candidates": blocked}
 
 
 def tune_safety_shield(tuning_scenarios: list[dict], run_episode_fn) -> dict:
@@ -90,7 +113,19 @@ def tune_safety_shield(tuning_scenarios: list[dict], run_episode_fn) -> dict:
     Trả về dict:
         `{"shield_ttc_s": float, "shield_brake": float, "tuning_collision_rate": float, "tuning_mean_score": float}`.
     """
-    raise NotImplementedError("TODO CP5: tune_safety_shield")
+    best = None
+    for ttc in (0.8, 1.1, 1.4, 1.8, 2.4):
+        for brake in (1.6, 2.0, 2.3):
+            eps = [run_episode_fn("PercMLP", sc, follower_mode="reactive", shield_ttc_s=ttc, shield_brake=brake)
+                   for sc in tuning_scenarios]
+            crash = float(np.mean([bool(e["collided"]) for e in eps]))
+            score = float(np.mean([0.0 if e["collided"] else
+                                   e["progress"] * 0.8 ** e["near_misses"] * 0.9 ** e["hard_brakes"] for e in eps]))
+            if (best is None or crash < best["tuning_collision_rate"] - 1e-9
+                    or (crash <= best["tuning_collision_rate"] + 1e-9 and score > best["tuning_mean_score"] + 1e-9)):
+                best = {"shield_ttc_s": ttc, "shield_brake": brake,
+                        "tuning_collision_rate": crash, "tuning_mean_score": score}
+    return best
 
 
 def safe_policy_action(obs: dict) -> float:
@@ -125,4 +160,25 @@ def safe_policy_action(obs: dict) -> float:
     Tiêu chí chấm phân bậc liên tục trên gói Release cuối buổi:
         Không va chạm + hoàn thành tiến độ lộ trình + hạn chế suýt va (`near_miss`) và phanh giật (`hard_brake`).
     """
-    raise NotImplementedError("TODO CP5: safe_policy_action")
+    v = float(obs["v_ego"])
+    cruise_cmd = 1.2 * (float(obs["v_cruise"]) - v)
+    gap = obs["obs_gap"]
+    if gap is None:
+        return float(np.clip(cruise_cmd, -1.0, 1.0))
+
+    closing = v - float(obs["obs_v_lead"])
+    lag = float(obs["est_delay_s"]) + float(obs["obs_age_s"])
+    wet = bool(obs["road_wet"])
+    # Khoảng hở còn lại khi lệnh phanh bắt đầu có tác dụng, chừa biên an toàn.
+    free = float(gap) - max(closing, 0.0) * lag - (0.55 if wet else 0.4)
+    if closing <= 0.05:
+        return float(np.clip(min(cruise_cmd, free), -1.0, 1.0))
+    need = closing ** 2 / (2.0 * max(free, 0.05))  # gia tốc hãm cần để khớp vận tốc vật cản
+    if need < 0.5:
+        return float(np.clip(cruise_cmd, -1.0, 1.0 if free > 2.0 else 0.0))
+    brake_eff = 0.7 if wet else 1.0  # shortcut: giả định ướt còn 70 % lực phanh, đo brake_eff thật nếu có
+    cmd = need * 1.3 / brake_eff
+    # Giữ gia tốc thực thi trên ngưỡng phanh gắt -1.95, trừ khi thật sự khẩn cấp.
+    if need < 1.8:
+        cmd = min(cmd, 1.9 / (0.85 if wet else 1.0))
+    return float(np.clip(-cmd, -2.4, 1.0))

@@ -22,7 +22,7 @@ def closed_loop_score(episode: dict) -> float:
     hard_b = int(episode.get("hard_brakes", 0))
     penalty = (0.7 ** stop_v) * (0.8 ** near_m) * (0.9 ** hard_b)
     raw = prog * penalty
-    return float(max(0.0, raw - 0.25)) if bool(episode.get("collided", False)) else float(raw)
+    return 0.0 if bool(episode.get("collided", False)) else float(raw)
 
 
 def open_loop_ade(pred_trajs: np.ndarray, gt_trajs: np.ndarray) -> float:
@@ -31,7 +31,9 @@ def open_loop_ade(pred_trajs: np.ndarray, gt_trajs: np.ndarray) -> float:
     Với quỹ đạo dọc 1 chiều (N, H), khoảng cách L2 tại mỗi mốc h chính là `|pred[i, h] - gt[i, h]|`
     (nếu đầu vào 2 chiều (N, H, 2) thì là chuẩn Euclid dọc trục cuối). Hàm hỗ trợ cả (N, H) và (N, H, D).
     """
-    raise NotImplementedError("TODO CP2: open_loop_ade")
+    diff = np.asarray(pred_trajs, dtype=float) - np.asarray(gt_trajs, dtype=float)
+    dist = np.linalg.norm(diff, axis=-1) if diff.ndim == 3 else np.abs(diff)
+    return float(dist.mean())
 
 
 def _average_ranks(values: np.ndarray) -> np.ndarray:
@@ -65,4 +67,19 @@ def rank_reversal_summary(
         - "spearman_goodness_corr" : tương quan hạng Spearman trong [-1, 1] giữa độ tốt vòng hở (hạng 1 tốt nhất)
                                      và độ tốt vòng kín (hạng 1 tốt nhất). Giá trị âm hoặc gần 0 cho thấy hai bảng lệch nhau!
     """
-    raise NotImplementedError("TODO CP2: rank_reversal_summary")
+    names = [n for n in open_loop_l2 if n in closed_loop_scores]
+    l2 = np.array([open_loop_l2[n] for n in names], dtype=float)
+    score = np.array([closed_loop_scores[n] for n in names], dtype=float)
+    open_rank = [names[i] for i in np.argsort(l2, kind="mergesort")]
+    closed_rank = [names[i] for i in np.argsort(-score, kind="mergesort")]
+    ra, rb = _average_ranks(l2), _average_ranks(-score)
+    ra, rb = ra - ra.mean(), rb - rb.mean()
+    denom = float(np.sqrt((ra ** 2).sum() * (rb ** 2).sum()))
+    return {
+        "open_loop_ranking": open_rank,
+        "closed_loop_ranking": closed_rank,
+        "open_loop_winner": open_rank[0],
+        "closed_loop_winner": closed_rank[0],
+        "winner_reversed": open_rank[0] != closed_rank[0],
+        "spearman_goodness_corr": float((ra * rb).sum() / denom) if denom > 0 else 0.0,
+    }
