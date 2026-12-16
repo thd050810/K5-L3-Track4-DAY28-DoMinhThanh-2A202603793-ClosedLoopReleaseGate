@@ -1,0 +1,26 @@
+{
+  "delay_0-0.2": {
+    "CEM": {
+      "hit_rate": 0.82625,
+      "runs_with_hit": 20,
+      "mean_first_hit_call": 4.95
+    },
+    "MC": {
+      "hit_rate": 0.07208333333333333,
+      "runs_with_hit": 20,
+      "mean_first_hit_call": 17.25
+    }
+  },
+  "delay_0.4-0.8": {
+    "CEM": {
+      "hit_rate": 0.90625,
+      "runs_with_hit": 20,
+      "mean_first_hit_call": 2.6
+    },
+    "MC": {
+      "hit_rate": 0.43625,
+      "runs_with_hit": 20,
+      "mean_first_hit_call": 2.15
+    }
+  }
+}
